@@ -15,3 +15,11 @@ for(const [i,[title,,,,expected]] of cases.entries())test(title,async()=>{
 test('demonstrations',()=>{for(const [words,action] of examples)assert.equal(decode(words.join(' ')).action,action)})
 test('unknown context',()=>assert.equal(decode('??').action,'review'))
 test('unavailable service never clears',()=>assert.rejects(run(0,true,undefined,async()=>{throw Error('offline')}),/offline/))
+test('collision ends before status lookup',async()=>{
+ const tools=[]
+ await run(2,true,(op,name,attrs,fn)=>{
+   if(op==='execute_tool')tools.push(attrs['gen_ai.tool.name'])
+   return fn(()=>{})
+ },instant)
+ assert.deepEqual(tools,['lookup_normalized'])
+})

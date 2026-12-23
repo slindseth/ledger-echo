@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Ledger Echo · Invoice trace lab</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:32px 5vw 72px;max-width:1200px;color:#192f2e;background:#f5f4ee;font:16px/1.5 system-ui}
+header,.line,form{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+header{border-bottom:1px solid #bccac4;padding-bottom:18px}header strong{font-size:21px;letter-spacing:-1px}small,footer,label{font-size:14px;color:#48615f}
+h1{font:normal clamp(36px,5vw,64px)/1.07 Georgia;letter-spacing:-.045em;margin:40px 0 12px}p{max-width:68ch}form{background:#193e39;color:white;padding:20px;border-radius:12px;margin:28px 0 10px}
+button,select{font:inherit;font-weight:600;padding:12px;border:none;border-radius:6px;background:white;color:#173a36;cursor:pointer;max-width:100%}button{background:#c9f67a}button+button{color:white;background:#315850}button:disabled{opacity:.65}
+input{accent-color:#225e50}#summary{margin:22px 0;font-weight:600}#cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,385px),1fr));gap:16px}
+article{background:white;padding:22px;border:1px solid #d4d9ce;border-radius:12px}article b{font-size:19px}em{font:600 14px monospace;color:#195346;background:#e1f3df;padding:6px;border-radius:4px}.bad{color:#8a3018;background:#ffe7d7}
+.step{display:grid;grid-template-columns:1fr 1fr;gap:4px;border-top:1px solid #e6eae3;padding:9px 0;font:14px/1.5 monospace}.step span{text-align:right}i{grid-column:1/-1;background:#319680;height:4px;border-radius:2px}.retry i{background:#d46231}details,footer{margin-top:22px}summary{cursor:pointer;font-weight:600}table{width:100%;text-align:left;border-collapse:collapse}td,th{padding:9px;border-bottom:1px solid #ccd5cc}#batch{overflow:auto}a{color:#215349}code{overflow-wrap:anywhere}
+</style>
+<header><strong>≋ &nbsp;Ledger Echo</strong><small>INVOICE LAB &nbsp; / &nbsp; 01</small></header>
+<h1>Would you pay it twice?</h1>
+<p>Watch one agent check the same invoice two ways. The first search trusts punctuation. The second checks for collisions before it reads the payment status.</p>
+<form id=controls><select aria-label="Invoice scenario" id=pick></select><div class=line><button type=button id=one>Compare runs ↗</button><button type=button id=all>Test all 7</button></div></form>
+<label><input type=checkbox id=send> Send synthetic traces to Ledger Echo Lab on Sentry (optional, uses your browser connection)</label>
+<div id=summary role=status>Choose Compare runs to inspect both decisions.</div>
+<div id=batch></div><div id=cards></div>
+<details><summary>Inspect the synthetic ledger and decision rules</summary>
+<p>Block a paid match. Clear only a single open record with identical currency and cents. Review missing, ambiguous or conflicting evidence. Each row is scoped to one fictional supplier. No payment is made.</p><div id=rows></div></details>
+<details><summary>How the model and timer work</summary><p>A local two-word context model learns to predict one action token at a time from 18 examples. Counts include the entire tokenized input on every call, even though only its last two words influence the logits. These are local vocabulary tokens. Hosted inference costs $0. The lookup and status tools simulate 80 ms and 25 ms of service time. Bars use the same 100 ms scale and cap at full width.</p></details>
+<footer>Fictional data only · No account needed · <a href="https://github.com/slindseth/ledger-echo">Source & tests</a></footer>
+<script src="agent.js"></script>
+<script>
+const el=id=>document.getElementById(id)
+cases.forEach(([title,ref],i)=>el('pick').add(new Option(ref+' · '+title,i)))
+el('rows').innerHTML=ledger.map(([ref,c,n,state])=>'<p>'+ref+' · '+c+' '+(n/100).toFixed(2)+' · '+state+'</p>').join('')
+let sdk
+function connect(){
+ if(!sdk)sdk=new Promise((ok,fail)=>{
+  const script=document.createElement('script')
+  window.sentryOnLoad=()=>{
+    Sentry.init({tracesSampleRate:1,sendDefaultPii:false,autoSessionTracking:false,environment:'synthetic',beforeSend:()=>null,beforeBreadcrumb:()=>null,integrations:items=>items.filter(x=>!['BrowserTracing','Replay'].includes(x.name))})
+    ok()
+  }
+  script.src='https://js-de.sentry-cdn.com/52e2d438d523992219ebcfdb90660eb8.min.js'
+  script.crossOrigin='anonymous'
+  script.onerror=fail
+  script.dataset.lazy='no'
+  document.head.append(script)
+  setTimeout(()=>fail(Error('SDK timeout')),12000)
+ })
+ return sdk
+}
+function trace(op,name,attributes,fn){
+ const root=op==='invoke_agent'
+ return Sentry.startSpan({op:'gen_ai.'+op,name,attributes,...(root?{parentSpan:null,forceTransaction:true}:{})},span=>fn(data=>span.setAttributes(data)))
+}
+function card(r){
+ return '<article><div class=line><b>'+r.mode.toUpperCase()+'</b><em class="'+(r.expected===r.decision?'':'bad')+'">'+r.decision.toUpperCase()+(r.expected===r.decision?' ✓':' · mismatch')+'</em></div><p>'+Math.round(r.ms)+' ms · '+r.tokens+' tokens · '+r.tools+' tools · '+r.repeat+' retries</p>'+r.steps.map(([kind,name,result,ms])=>'<div class="step '+(name==='retry'?'retry':'')+'">'+name+'<span>'+result+'</span><small>'+kind+'</small><span>'+ms.toFixed(1)+' ms</span><i style="width:'+Math.min(100,Math.max(1,ms))+'%"></i></div>').join('')+'</article>'
+}
+async function compare(batch){
+ const send=el('send').checked, selected=Number(el('pick').value)
+ const controls=[...document.querySelectorAll('button,select,input')]
+ controls.forEach(c=>c.disabled=true)
+ const status=el('summary'), results=[]
+ el('batch').innerHTML=el('cards').innerHTML=''
+ try{
+  if(send){status.textContent='Connecting to Sentry…';await connect()}
+  for(const i of batch?cases.map((_,i)=>i):[selected]){
+   status.textContent='Checking '+cases[i][0]+'…'
+   const pair=[]
+   for(const fixed of [false,true])pair.push(await run(i,fixed,send?trace:undefined))
+   results.push(pair)
+   if(i===selected)el('cards').innerHTML=pair.map(card).join('')
+  }
+  const [title,ref,c,n,expected]=cases[selected]
+  status.textContent=title+' · '+ref+' · '+c+' '+(n/100).toFixed(2)+' · expected '+expected+' · $0 API fees'
+  if(batch){
+   const totals=[0,1].map(j=>['Correct','tokens','tools','repeat','ms'].map(k=>Math.round(results.reduce((sum,p)=>sum+(k==='Correct'?Number(p[j].decision===p[j].expected):p[j][k]),0))))
+   el('batch').innerHTML='<table><caption>All seven cases · totals</caption><tr><th>Policy</th><th>Correct</th><th>Tokens</th><th>Tools</th><th>Retries</th><th>ms</th></tr>'+totals.map((v,i)=>'<tr><th>'+results[0][i].mode+'</th>'+v.map(n=>'<td>'+n+'</td>').join('')+'</tr>').join('')+'</table><p>Selected case below</p>'
+  }
+  if(send)status.textContent+=await Sentry.flush(5000)?' · SDK queue drained':' · delivery timeout'
+ }catch(e){status.textContent='Run interrupted. No decision. Reload or switch off tracing and retry. '+(e.message||'SDK unavailable')}
+ finally{controls.forEach(c=>c.disabled=false)}
+}
+el('one').onclick=()=>compare(false)
+el('all').onclick=()=>compare(true)
+el('pick').onchange=()=>{el('cards').innerHTML=el('batch').innerHTML='';el('summary').textContent='Ready to compare.'}
+</script></html>

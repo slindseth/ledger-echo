@@ -17,7 +17,7 @@ article{background:white;padding:22px;border:1px solid #d4d9ce;border-radius:12p
 <form id=controls><select aria-label="Invoice scenario" id=pick></select><div class=line><button type=button id=one>Compare runs ↗</button><button type=button id=all>Test all 7</button></div></form>
 <label><input type=checkbox id=send> Send synthetic traces to Ledger Echo Lab on Sentry (optional, uses your browser connection)</label>
 <div id=summary role=status>Choose Compare runs to inspect both decisions.</div>
-<div id=batch></div><div id=cards></div>
+<div id=batch tabindex="0" role="region" aria-label="Comparison results"></div><div id=cards></div>
 <details><summary>Inspect the synthetic ledger and decision rules</summary>
 <p>Block a paid match. Clear only a single open record with identical currency and cents. Review missing, ambiguous or conflicting evidence. Each row is scoped to one fictional supplier. No payment is made.</p><div id=rows></div></details>
 <details><summary>How the model and timer work</summary><p>A local two-word context model learns to predict one action token at a time from 18 examples. Counts include the entire tokenized input on every call, even though only its last two words influence the logits. These are local vocabulary tokens. Hosted inference costs $0. The lookup and status tools simulate 80 ms and 25 ms of service time. Bars use the same 100 ms scale and cap at full width.</p></details>
@@ -52,6 +52,7 @@ function card(r){
  return '<article><div class=line><b>'+r.mode.toUpperCase()+'</b><em class="'+(r.expected===r.decision?'':'bad')+'">'+r.decision.toUpperCase()+(r.expected===r.decision?' ✓':' · mismatch')+'</em></div><p>'+Math.round(r.ms)+' ms · '+r.tokens+' tokens · '+r.tools+' tools · '+r.repeat+' retries</p>'+r.steps.map(([kind,name,result,ms])=>'<div class="step '+(name==='retry'?'retry':'')+'">'+name+'<span>'+result+'</span><small>'+kind+'</small><span>'+ms.toFixed(1)+' ms</span><i style="width:'+Math.min(100,Math.max(1,ms))+'%"></i></div>').join('')+'</article>'
 }
 async function compare(batch){
+ el('evidence')?.remove()
  const send=el('send').checked, selected=Number(el('pick').value)
  const controls=[...document.querySelectorAll('button,select,input')]
  controls.forEach(c=>c.disabled=true)
@@ -68,6 +69,11 @@ async function compare(batch){
   }
   const [title,ref,c,n,expected]=cases[selected]
   status.textContent=title+' · '+ref+' · '+c+' '+(n/100).toFixed(2)+' · expected '+expected+' · $0 API fees'
+  const candidates=ledger.filter(([key])=>normalize(ref)===normalize(key))
+  const evidence=document.createElement('p')
+  evidence.textContent='Ledger after normalization · '+(candidates.map(([key,cc,amount,state])=>key+' / '+cc+' '+(amount/100).toFixed(2)+' / '+state).join('  +  ')||'no matching record')
+  el('batch').before(evidence)
+  evidence.id='evidence'
   if(batch){
    const totals=[0,1].map(j=>['Correct','tokens','tools','repeat','ms'].map(k=>Math.round(results.reduce((sum,p)=>sum+(k==='Correct'?Number(p[j].decision===p[j].expected):p[j][k]),0))))
    el('batch').innerHTML='<table><caption>All seven cases · totals</caption><tr><th>Policy</th><th>Correct</th><th>Tokens</th><th>Tools</th><th>Retries</th><th>ms</th></tr>'+totals.map((v,i)=>'<tr><th>'+results[0][i].mode+'</th>'+v.map(n=>'<td>'+n+'</td>').join('')+'</tr>').join('')+'</table><p>Selected case below</p>'
@@ -78,5 +84,5 @@ async function compare(batch){
 }
 el('one').onclick=()=>compare(false)
 el('all').onclick=()=>compare(true)
-el('pick').onchange=()=>{el('cards').innerHTML=el('batch').innerHTML='';el('summary').textContent='Ready to compare.'}
+el('pick').onchange=()=>{el('evidence')?.remove();el('cards').innerHTML=el('batch').innerHTML='';el('summary').textContent='Ready to compare.'}
 </script></html>
